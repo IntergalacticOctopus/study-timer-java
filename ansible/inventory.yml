@@ -1,0 +1,7 @@
+all:
+  hosts:
+    timer:
+      ansible_host: "{{ lookup('env', 'DEPLOY_HOST') }}"
+      ansible_user: "{{ lookup('env', 'DEPLOY_USER') }}"
+      ansible_port: 22
+      ansible_python_interpreter: /usr/bin/python3

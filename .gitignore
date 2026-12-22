@@ -33,3 +33,12 @@ target/
 .idea/
 *.iml
 /report/
+
+/venv/
+/reports/
+/pip.pyz
+/.venv/
+__pycache__/
+.env
+*.pem
+*.key

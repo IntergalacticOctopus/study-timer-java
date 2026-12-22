@@ -6,7 +6,11 @@ public final class StudyTimer {
         return (long) sessions * focus + (long) (sessions - 1) * pause;
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws java.io.IOException {
+        if (args.length == 1 && args[0].equals("serve")) {
+            StudyServer.start(8080);
+            return;
+        }
         try {
             if (args.length != 3) throw new IllegalArgumentException();
             long minutes = totalMinutes(Integer.parseInt(args[0]),

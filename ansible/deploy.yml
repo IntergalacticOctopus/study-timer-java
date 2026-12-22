@@ -1,0 +1,37 @@
+- name: Deploy Study Timer
+  hosts: timer
+  gather_facts: false
+  vars:
+    app_image: "{{ lookup('env', 'APP_IMAGE') }}"
+    app_port: 8080
+    app_name: study-timer
+  tasks:
+    - name: Require an image reference
+      ansible.builtin.assert:
+        that: app_image | length > 0
+
+    - name: Start the selected image on the server
+      community.docker.docker_container:
+        name: "{{ app_name }}"
+        image: "{{ app_image }}"
+        pull: missing
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "127.0.0.1:{{ app_port }}:8080"
+      register: deployment
+
+    - name: Check study plan on the server
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_port }}/plan?sessions=4&focus=25&pause=5"
+        use_proxy: false
+        return_content: true
+      register: result
+      until: result.status == 200 and result.json.totalMinutes == 115
+      retries: 15
+      delay: 2
+
+    - name: Require no changes on the second run
+      ansible.builtin.assert:
+        that: deployment is not changed
+      when: verify_repeat | default(false) | bool

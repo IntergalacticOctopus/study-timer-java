@@ -2,6 +2,8 @@ name: Study Timer CI/CD
 
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -9,31 +11,103 @@ permissions:
   contents: read
 
 jobs:
+  security:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [sast, sca, secrets]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        if: matrix.check == 'sca'
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run security check
+        run: bash ci/security.sh ${{ matrix.check }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: security-${{ matrix.check }}
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
+
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
-          cache-dependency-path: pom.xml
-      - name: Test and package
-        run: mvn -B -ntp clean verify
-      - name: Check executable
-        run: |
+      - run: mvn -B -ntp clean verify
+      - run: |
           java -jar target/study-timer.jar 4 25 5 | grep -Fx 'Total: 1 h 55 min'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: unit-tests
+          path: target/surefire-reports/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: study-timer
           path: target/study-timer.jar
           if-no-files-found: error
-          retention-days: 30
 
-  deploy:
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  docker:
+    needs: [security, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: |
+          SOURCE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          docker build --label "org.opencontainers.image.source=$SOURCE" -t study-timer:test .
+      - name: Test HTTP API
+        run: bash ci/e2e.sh study-timer:test
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-tests
+          path: reports/e2e.txt
+          if-no-files-found: error
+      - name: Publish tested image to GHCR
+        id: publish
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="$repo:$GITHUB_REF_NAME"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag study-timer:test "$tag"
+          docker push "$tag" 2>&1 | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' "$RUNNER_TEMP/push.log" | tail -1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "image=$repo@$digest" >> "$GITHUB_OUTPUT"
+          echo "Published $tag ($digest)" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: docker
+    if: needs.docker.outputs.image != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -41,38 +115,37 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: study-timer
-      - name: Publish GitHub release
+      - name: Publish JAR
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" study-timer.jar --verify-tag \
-            --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Study Timer $TAG"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release upload "$GITHUB_REF_NAME" study-timer.jar --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" study-timer.jar --verify-tag \
+              --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Study Timer"
+          fi
 
-  docker:
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  deploy:
+    needs: docker
+    if: needs.docker.outputs.image != ''
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
+    environment: production
+    concurrency: study-timer-production
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
-      - name: Build and test image
-        run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME"
-          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
-          SOURCE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          docker build -t "$IMAGE" --label "org.opencontainers.image.source=$SOURCE" .
-          docker run --rm "$IMAGE" 4 25 5 | grep -Fx 'Total: 1 h 55 min'
-      - name: Log in to GHCR
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r ansible/requirements.txt
+      - name: Deploy twice and verify HTTP and idempotence
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Publish image
-        run: docker push "$IMAGE"
-      - name: Check published image
-        run: |
-          docker pull "$IMAGE"
-          docker run --rm "$IMAGE" 3 30 0 | grep -Fx 'Total: 1 h 30 min'
+          APP_IMAGE: ${{ needs.docker.outputs.image }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: bash ci/deploy.sh
