@@ -10,14 +10,20 @@
 Используйте вход по ключам. Убедитесь, что у вас есть доступ к консоли провайдера.
 
 На чистой ВМ выполните команды через консоль провайдера или по SSH с правами sudo.
+Выполните следующую команду отдельно, введите имя нового пользователя для деплоя
+и нажмите Enter.
+
+read -r DEPLOY_USER
+
+Выполняйте команды в одной сессии, чтобы сохранить значение DEPLOY_USER.
 
 sudo apt-get update
 sudo apt-get install -y docker.io python3 python3-requests
 sudo systemctl enable --now docker
-sudo adduser --disabled-password --gecos "" timerdeploy
-sudo usermod -aG docker timerdeploy
-sudo install -d -m 700 -o timerdeploy -g timerdeploy /home/timerdeploy/.ssh
-sudo -u timerdeploy docker info
+sudo adduser --disabled-password --gecos "" "$DEPLOY_USER"
+sudo usermod -aG docker "$DEPLOY_USER"
+sudo install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "/home/$DEPLOY_USER/.ssh"
+sudo -u "$DEPLOY_USER" docker info
 
 Группа docker даёт полномочия уровня root. Используйте отдельную учебную ВМ
 и отдельный ключ. При повторной подготовке пропустите создание существующей учётной записи.
@@ -35,9 +41,10 @@ Get-Content "$HOME/.ssh/study_timer_ci.pub"
 в ответ на read. Приватный ключ на сервер не копируйте.
 
 read -r public_key
-printf 'restrict %s\n' "$public_key" | sudo tee -a /home/timerdeploy/.ssh/authorized_keys >/dev/null
-sudo chown timerdeploy:timerdeploy /home/timerdeploy/.ssh/authorized_keys
-sudo chmod 600 /home/timerdeploy/.ssh/authorized_keys
+
+printf 'restrict %s\n' "$public_key" | sudo tee -a "/home/$DEPLOY_USER/.ssh/authorized_keys" >/dev/null
+sudo chown "$DEPLOY_USER:$DEPLOY_USER" "/home/$DEPLOY_USER/.ssh/authorized_keys"
+sudo chmod 600 "/home/$DEPLOY_USER/.ssh/authorized_keys"
 
 В консоли провайдера выполните команду для проверки подлинности сервера.
 
@@ -53,7 +60,7 @@ awk '{print "timer-host", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub
 В Environment secrets добавьте четыре значения.
 
 DEPLOY_HOST - публичный IP или DNS-имя сервера без схемы и порта.
-DEPLOY_USER - имя пользователя timerdeploy.
+DEPLOY_USER - имя пользователя, созданного на сервере для деплоя.
 DEPLOY_KEY - приватный ключ study_timer_ci целиком с первой и последней строкой.
 DEPLOY_KNOWN_HOSTS - строка timer-host из консоли сервера.
 
